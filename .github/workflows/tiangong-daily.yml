@@ -1,0 +1,97 @@
+name: tiangong-daily
+
+on:
+  schedule:
+    # 天工每日登录积分在「北京时间午夜整」清零（实测 expire_at 确认）。
+    # 登录态跨天有效时，每天任意时刻访问即触发当日 300 积分发放；
+    # 这里排三档错峰，覆盖调度延迟，脚本幂等可安全重跑：
+    #   UTC 16:20 = 北京 00:20（午夜后立即，第一档）
+    #   UTC 22:20 = 北京 06:20（第二档）
+    #   UTC 02:20 = 北京 10:20（第三档，兜底）
+    - cron: '20 16 * * *'
+    - cron: '20 22 * * *'
+    - cron: '20 2 * * *'
+  workflow_dispatch:
+
+# 固定并发组 + 不取消：三档 cron 与手动触发不会重叠双跑
+concurrency:
+  group: tiangong-daily
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      TZ: Asia/Shanghai
+      PYTHONUTF8: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Run unit tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Check credentials
+        id: credentials
+        shell: bash
+        env:
+          TIANGONG_COOKIE: ${{ secrets.TIANGONG_COOKIE }}
+          TIANGONG_COOKIE_FILE: ${{ secrets.TIANGONG_COOKIE_FILE }}
+        run: |
+          if [ -n "${TIANGONG_COOKIE:-}" ] || [ -n "${TIANGONG_COOKIE_FILE:-}" ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Tiangong Daily::No TIANGONG_COOKIE configured; run skipped."
+          fi
+
+      - name: Run Tiangong check
+        if: steps.credentials.outputs.available == 'true'
+        env:
+          TIANGONG_COOKIE: ${{ secrets.TIANGONG_COOKIE }}
+          TIANGONG_COOKIE_FILE: ${{ secrets.TIANGONG_COOKIE_FILE }}
+        shell: bash
+        run: |
+          set -o pipefail
+          python tiangong_daily.py | tee tiangong-report.jsonl
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 2 ]; then
+            echo "::error title=Tiangong Daily::Login expired or cookie invalid; re-login and update TIANGONG_COOKIE secret."
+          fi
+          exit "$rc"
+
+      - name: Ping Healthchecks
+        if: always()
+        continue-on-error: true
+        shell: bash
+        run: |
+          if [ "${{ job.status }}" = "success" ]; then
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
+          else
+            URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61/fail"
+          fi
+          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
+
+      - name: Upload report
+        if: always() && steps.credentials.outputs.available == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tiangong-report-${{ github.run_id }}
+          path: tiangong-report.jsonl
+          if-no-files-found: warn
+          retention-days: 14
