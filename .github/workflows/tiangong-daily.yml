@@ -65,6 +65,8 @@ jobs:
         env:
           TIANGONG_COOKIE: ${{ secrets.TIANGONG_COOKIE }}
           TIANGONG_COOKIE_FILE: ${{ secrets.TIANGONG_COOKIE_FILE }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          TIANGONG_NOTIFY_POLICY: ${{ vars.TIANGONG_NOTIFY_POLICY || 'fail-only' }}
         shell: bash
         run: |
           set -o pipefail

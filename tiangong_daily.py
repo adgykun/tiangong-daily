@@ -39,6 +39,12 @@ DETAIL_PATH = "https://api-cn.tiangong.cn/marketing/mark/detail"
 
 CLIENT_ID = "200000"
 REQUEST_TIMEOUT = 20
+
+# 失败飞书推送：与 Dumate Daily 共用同一个 FEISHU_WEBHOOK secret。
+# 默认 fail-only（成功静默），TIANGONG_NOTIFY_POLICY=always 可改为每次都推。
+FEISHU_WEBHOOK_ENV = "FEISHU_WEBHOOK"
+NOTIFY_POLICY_ENV = "TIANGONG_NOTIFY_POLICY"
+
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -156,6 +162,66 @@ def fetch_detail(session: requests.Session, cookie: str) -> dict[str, Any]:
     }
 
 
+def _post_feishu(webhook: str, title: str, content: str) -> bool:
+    """Push one rich-text message to a Feishu webhook; returns success."""
+    payload = {
+        "msg_type": "post",
+        "content": {
+            "post": {
+                "zh_cn": {
+                    "title": title,
+                    "content": [
+                        [{"tag": "text", "text": line}]
+                        for line in content.splitlines()
+                        if line.strip()
+                    ],
+                }
+            }
+        },
+    }
+    try:
+        response = requests.post(webhook, json=payload, timeout=REQUEST_TIMEOUT)
+        if not 200 <= int(response.status_code) < 300:
+            return False
+        # 飞书失败时也返回 HTTP 200，必须看响应体里的业务码。
+        try:
+            body = response.json()
+        except ValueError:
+            return True
+        if isinstance(body, dict):
+            for key in ("code", "StatusCode", "errcode"):
+                if key in body:
+                    try:
+                        return int(body.get(key) or 0) in (0, 200, 1000)
+                    except (TypeError, ValueError):
+                        return True
+        return True
+    except requests.RequestException:
+        return False
+
+
+def notify_failure(
+    result: Mapping[str, Any],
+    *,
+    env: Optional[Mapping[str, str]] = None,
+) -> bool:
+    """Fail-only Feishu push. Returns True when a message was delivered."""
+    values = os.environ if env is None else env
+    webhook = str(values.get(FEISHU_WEBHOOK_ENV, "") or "").strip()
+    if not webhook:
+        return False
+    policy = str(values.get(NOTIFY_POLICY_ENV, "fail-only") or "fail-only").lower()
+    if policy in ("fail-only", "fail_only", "failure") and result.get("ok"):
+        return False
+    lines = [
+        "天工每日积分任务失败。",
+        "结果: %s" % result.get("result"),
+        "原因: %s" % result.get("message"),
+        "处理: 重新登录 www.tiangong.cn，导出 Cookie 后更新仓库 secret TIANGONG_COOKIE。",
+    ]
+    return _post_feishu(webhook, "Tiangong Daily", "\n".join(lines))
+
+
 def run(
     *,
     env: Optional[Mapping[str, str]] = None,
@@ -165,31 +231,33 @@ def run(
     try:
         cookie = load_cookie(env)
     except ConfigError as exc:
-        output({"result": "CONFIG_ERROR", "ok": False, "message": str(exc)})
+        result = {"result": "CONFIG_ERROR", "ok": False, "message": str(exc)}
+        output(result)
+        notify_failure(result, env=env)
         return 2
 
     session = session_factory()
     try:
         is_login, error = check_login(session, cookie)
         if not is_login:
-            output(
-                {
-                    "result": "LOGIN_EXPIRED",
-                    "ok": False,
-                    "message": error or "login session expired; re-login and update cookie",
-                }
-            )
+            result = {
+                "result": "LOGIN_EXPIRED",
+                "ok": False,
+                "message": error or "login session expired; re-login and update cookie",
+            }
+            output(result)
+            notify_failure(result, env=env)
             return 2
         try:
             benefits = fetch_benefits(session, cookie)
         except Exception as exc:
-            output(
-                {
-                    "result": "BENEFITS_ERROR",
-                    "ok": False,
-                    "message": "login ok but benefits read failed: %s" % exc,
-                }
-            )
+            result = {
+                "result": "BENEFITS_ERROR",
+                "ok": False,
+                "message": "login ok but benefits read failed: %s" % exc,
+            }
+            output(result)
+            notify_failure(result, env=env)
             return 1
         result: dict[str, Any] = {"result": "OK", "ok": True, "message": "login valid", **benefits}
         try:

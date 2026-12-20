@@ -137,5 +137,60 @@ class TiangongDailyTests(unittest.TestCase):
         self.assertEqual("BENEFITS_ERROR", lines[-1]["result"])
 
 
+class FeishuNotifyTests(unittest.TestCase):
+    def test_notify_skipped_without_webhook(self):
+        result = {"result": "LOGIN_EXPIRED", "ok": False, "message": "x"}
+        self.assertFalse(tiangong_daily.notify_failure(result, env={}))
+
+    def test_notify_skipped_when_ok_under_fail_only(self):
+        result = {"result": "OK", "ok": True, "message": "login valid"}
+        env = {"FEISHU_WEBHOOK": "https://example.test/hook"}
+        self.assertFalse(tiangong_daily.notify_failure(result, env=env))
+
+    def test_notify_pushes_on_failure(self):
+        calls = []
+
+        def fake_post(url, json=None, timeout=None):
+            calls.append((url, json))
+            return FakeResponse({"code": 0})
+
+        original = tiangong_daily.requests.post
+        tiangong_daily.requests.post = fake_post
+        try:
+            result = {"result": "LOGIN_EXPIRED", "ok": False, "message": "expired"}
+            env = {"FEISHU_WEBHOOK": "https://example.test/hook"}
+            ok = tiangong_daily.notify_failure(result, env=env)
+        finally:
+            tiangong_daily.requests.post = original
+        self.assertTrue(ok)
+        self.assertEqual(1, len(calls))
+        title = calls[0][1]["content"]["post"]["zh_cn"]["title"]
+        self.assertEqual("Tiangong Daily", title)
+
+    def test_benefits_error_triggers_feishu_in_run(self):
+        lines = []
+        calls = []
+
+        def fake_post(url, json=None, timeout=None):
+            calls.append(url)
+            return FakeResponse({"code": 0})
+
+        factory = factory_for([LOGIN_OK, FakeResponse({"code": 500}, status_code=200)])
+        original = tiangong_daily.requests.post
+        tiangong_daily.requests.post = fake_post
+        try:
+            code = tiangong_daily.run(
+                env={"TIANGONG_COOKIE": "k_sso_token=t; uid=u",
+                     "FEISHU_WEBHOOK": "https://example.test/hook"},
+                session_factory=factory,
+                output=lines.append,
+            )
+        finally:
+            tiangong_daily.requests.post = original
+        self.assertEqual(1, code)
+        self.assertEqual("BENEFITS_ERROR", lines[-1]["result"])
+        self.assertEqual(1, len(calls))
+
+
 if __name__ == "__main__":
     unittest.main()
