@@ -1,0 +1,33 @@
+name: Keepalive
+
+# 目的：让仓库保持"活跃"，否则 GitHub 会把 schedule 事件的优先级降到最低，
+# 在负载高时直接丢弃（dumate-daily 在 2026-12-01 就因此整天没跑）。
+# 每月 1 日和 15 日各提交一次，间隔不超过 60 天，同时避免触发 60 天自动禁用。
+
+on:
+  schedule:
+    - cron: "0 0 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  keepalive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Touch keepalive file
+        run: |
+          mkdir -p .github
+          date -u +"%Y-%m-%dT%H:%M:%SZ" > .github/.keepalive
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .github/.keepalive
+          if git diff --staged --quiet; then
+            echo "no change"
+          else
+            git commit -m "chore: keepalive [skip ci]"
+            git push
+          fi
