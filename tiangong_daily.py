@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from typing import Any, Callable, Mapping, Optional
 
@@ -36,6 +37,9 @@ DEFAULT_COOKIE_FILE = os.path.join(os.path.expanduser("~"), ".tiangong-cookie")
 CHECK_LOGIN_PATH = "https://api.tiangong.cn/usercenter/v1/passport/check"
 BENEFITS_PATH = "https://api-cn.tiangong.cn/marketing/mark/get_user_benefits"
 DETAIL_PATH = "https://api-cn.tiangong.cn/marketing/mark/detail"
+# 登录态续期：实测 GET 该接口会下发新的 k_sso_token（Set-Cookie，
+# Max-Age=3888000 即 45 天），属于滑动过期——每次调用都重置有效期。
+REFRESH_PATH = "https://api.tiangong.cn/usercenter/v1/passport/refresh"
 
 CLIENT_ID = "200000"
 REQUEST_TIMEOUT = 20
@@ -200,6 +204,40 @@ def _post_feishu(webhook: str, title: str, content: str) -> bool:
         return False
 
 
+def refresh_login(session: requests.Session, cookie: str) -> tuple[Optional[str], Optional[str]]:
+    """Slide the login session forward. Returns (new_cookie, error).
+
+    实测 GET /usercenter/v1/passport/refresh 会下发新的 k_sso_token
+    （Set-Cookie，Max-Age=45 天），属于滑动过期：每次调用重置有效期。
+    返回的新 cookie 供 CI 回写 secret；失败不阻断主流程。
+    """
+    try:
+        response = session.get(
+            REFRESH_PATH, headers=_headers(cookie), timeout=REQUEST_TIMEOUT
+        )
+        if response.status_code != 200:
+            return None, "refresh HTTP %d" % response.status_code
+        payload = response.json()
+        if payload.get("code") != 0:
+            return None, "refresh code=%s msg=%s" % (payload.get("code"), payload.get("msg"))
+        set_cookie = response.headers.get("Set-Cookie", "") or ""
+        match = re.search(r"k_sso_token=([^;]+)", set_cookie)
+        if not match:
+            return None, "refresh returned no new k_sso_token"
+        new_token = match.group(1)
+        # 用新 token 替换旧 token，保留 uid 等其余字段
+        parts = []
+        for item in cookie.split(";"):
+            item = item.strip()
+            if item.startswith("k_sso_token="):
+                parts.append("k_sso_token=" + new_token)
+            elif item:
+                parts.append(item)
+        return "; ".join(parts), None
+    except Exception as exc:
+        return None, "refresh failed: %s" % exc
+
+
 def notify_failure(
     result: Mapping[str, Any],
     *,
@@ -265,6 +303,15 @@ def run(
         except Exception as exc:
             # 明细只是附加诊断信息，读失败不影响主结果
             result["detail_error"] = str(exc)
+        # 保活：滑动续期登录态，并把轮换后的新 cookie 交给 CI 回写 secret。
+        # 失败不阻断主流程（cookie 本来还活着，只是这次没续上）。
+        new_cookie, refresh_error = refresh_login(session, cookie)
+        if new_cookie:
+            result["refreshed"] = True
+            result["new_cookie"] = new_cookie
+        else:
+            result["refreshed"] = False
+            result["refresh_error"] = refresh_error
         output(result)
         return 0
     finally:

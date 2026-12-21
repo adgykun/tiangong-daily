@@ -24,6 +24,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: write  # 供续期后回写 TIANGONG_COOKIE secret（gh secret set）
 
 jobs:
   run:
@@ -80,6 +81,42 @@ jobs:
             echo "::error title=Tiangong Daily::Login expired or cookie invalid; re-login and update TIANGONG_COOKIE secret."
           fi
           exit "$rc"
+
+      - name: Write back refreshed cookie
+        if: always() && steps.credentials.outputs.available == 'true'
+        shell: bash
+        run: |
+          # 保活：refresh 成功后脚本输出 new_cookie（滑动续期 45 天）。
+          # 写回仓库 secret，让登录态一直滚动续期；仅在确实拿到新 cookie
+          # 且与当前 secret 不同时回写。失败不阻断（cookie 本来还活着）。
+          if [ ! -f tiangong-report.jsonl ]; then
+            echo "no report; skip write-back"
+            exit 0
+          fi
+          new_cookie=$(python3 -c "
+          import json
+          try:
+              for line in open('tiangong-report.jsonl', encoding='utf-8'):
+                  line = line.strip()
+                  if not line:
+                      continue
+                  d = json.loads(line)
+                  if d.get('new_cookie'):
+                      print(d['new_cookie'])
+                      break
+          except Exception:
+              pass
+          ")
+          [ -z "$new_cookie" ] && { echo "no new_cookie; skip"; exit 0; }
+          if [ "$new_cookie" = "${TIANGONG_COOKIE:-}" ]; then
+            echo "cookie unchanged; skip write-back"
+            exit 0
+          fi
+          gh secret set TIANGONG_COOKIE --body "$new_cookie"
+          echo "refreshed cookie written back to repository secret"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TIANGONG_COOKIE: ${{ secrets.TIANGONG_COOKIE }}
 
       - name: Ping Healthchecks
         if: always()
