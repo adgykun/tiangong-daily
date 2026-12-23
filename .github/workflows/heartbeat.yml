@@ -1,19 +1,14 @@
 name: Heartbeat
 
 # 目的：消除 Healthchecks「停止响应」误报（与 dumate-daily 共用同一 check）。
-# GitHub 免费版 schedule 有 1~5 小时随机延迟，签到任务可能迟到，
-# Healthchecks 在预期时刻收不到 ping 就误报。本 workflow 每 10 分钟
-# 发一次轻量心跳（只 ping、不签到）。三个仓库错开分钟数（本仓库
-# :07/:17/:27/:37/:47/:57），合并后每 10 分钟必有一次 ping。
+# 实测误报的「死亡窗口」只有 ~5 分钟（签到任务 ping 晚到造成）。本
+# workflow 每 5 分钟发一次轻量心跳（只 ping、不签到），任何 5 分钟窗口
+# 内必有一次 ping。三个仓库错开分钟数（本仓库 :02/:07/:12...），合并
+# 后每 5 分钟必有 ping。
 
 on:
   schedule:
-    - cron: "7 */1 * * *"
-    - cron: "17 */1 * * *"
-    - cron: "27 */1 * * *"
-    - cron: "37 */1 * * *"
-    - cron: "47 */1 * * *"
-    - cron: "57 */1 * * *"
+    - cron: "2,7,12,17,22,27,32,37,42,47,52,57 * * * *"
   workflow_dispatch:
 
 permissions: {}
