@@ -52,13 +52,12 @@ python tiangong_daily.py
 重复跑只返回同一快照），仓库 Secrets 配置 `TIANGONG_COOKIE` 即可。
 登录态失效时 job 失败并提示更新 Cookie。
 
-⚠️ **secret 自动回写需要额外权限**：workflow 里的「Write back refreshed cookie」
-步骤用 `gh secret set` 把续期后的新 Cookie 写回仓库 secret，但 GitHub 免费账户
-默认**关闭** Repository secrets 写入权限，会报 `403 Resource not accessible by
-integration`。已用 `continue-on-error` 兜底（回写失败只警告、不判 job 失败），
-但 Cookie 滚动续期链会断，失效时需手动更新 Secret。彻底开启：电脑网页版打开
-`github.com/settings/actions` → General → 勾选 Repository secrets 写入权限
-（**手机网页版没有此入口**，需电脑或桌面版网站）。
+⚠️ **secret 自动回写**：workflow 里的「Write back refreshed cookie」步骤用
+`gh secret set` 把续期后的新 Cookie 写回仓库 secret。它依赖 `GH_PAT_WRITE`
+secret（存用户本人令牌，含 `repo` 权限）——内置 `github.token` 权限受限会报
+403，而个人账户本就没有"Repository secrets 写入权限"开关（那是组织账户独有）。
+`GH_PAT_WRITE` 缺失或失效时回写只警告、不判 job 失败（`continue-on-error`），
+但 Cookie 滚动续期链会断，失效时需手动更新 Secret。
 
 ## 免责声明
 
