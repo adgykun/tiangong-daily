@@ -84,6 +84,7 @@ jobs:
 
       - name: Write back refreshed cookie
         if: always() && steps.credentials.outputs.available == 'true'
+        continue-on-error: true  # 回写失败（如 secrets 写入权限未开启报 403）只警告，不判 job 失败
         shell: bash
         run: |
           # 保活：refresh 成功后脚本输出 new_cookie（滑动续期 45 天）。
@@ -112,7 +113,10 @@ jobs:
             echo "cookie unchanged; skip write-back"
             exit 0
           fi
-          gh secret set TIANGONG_COOKIE --body "$new_cookie"
+          if ! gh secret set TIANGONG_COOKIE --body "$new_cookie"; then
+            echo "::warning title=Tiangong Daily::secret 回写失败（403？）——请在 Settings→Actions→General 开启 Repository secrets 写入权限，并手动更新 TIANGONG_COOKIE secret"
+            exit 0
+          fi
           echo "refreshed cookie written back to repository secret"
         env:
           GH_TOKEN: ${{ github.token }}
