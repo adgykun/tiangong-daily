@@ -1,0 +1,29 @@
+name: Heartbeat
+
+# 目的：消除 Healthchecks「停止响应」误报（与 dumate-daily 共用同一 check）。
+# GitHub 免费版 schedule 有 1~5 小时随机延迟，签到任务可能迟到，
+# Healthchecks 在预期时刻收不到 ping 就误报。本 workflow 每 30 分钟
+# 发一次轻量心跳（只 ping、不签到），填充调度空窗。
+# 需配合把 Healthchecks 超时窗口调长（建议 ≥60 分钟）才彻底根治。
+
+on:
+  schedule:
+    - cron: "7 */1 * * *"
+    - cron: "37 */1 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: tiangong-heartbeat
+  cancel-in-progress: true
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Ping Healthchecks
+        run: |
+          URL="https://hc-ping.com/2bb2cade-fc78-44e6-b776-0a0872245d61"
+          curl -fsS -m 20 --retry 3 --retry-delay 5 "$URL" || echo "ping failed (non-fatal)"
